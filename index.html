@@ -293,6 +293,7 @@ import { questionsFor, buildReport, validate } from './feedback.js';
 import { mountDemo, DEMOS } from './demo.js';
 import { ACTIVITY, GOALS, screeningFor, validateProfile, assess, mealPlan, DISCLAIMER, buildNutritionReport, PROFILE_VERSION, checkMeal, dayTotals, resolveItem } from './nutrition.js';
 import { FOODS, PORTION_TIPS } from './foods.js';
+import { withTimeout, fetchCached, stallGuard } from './loader.js';
 
 // Library, WASM runtime and model are served next to this page so nothing depends on a third-party CDN at runtime.
 const VENDOR = './vendor/';
@@ -300,11 +301,12 @@ const MODEL = VENDOR + 'pose_landmarker_lite.task';
 // Hosts that refuse binary model files get a base64 text copy instead.
 const MODEL_B64 = VENDOR + 'pose_landmarker_lite.task.b64.txt';
 
-async function loadModelBytes() {
-  try {
-    const r = await fetch(MODEL);
-    if (r.ok) return new Uint8Array(await r.arrayBuffer());
-  } catch (e) { /* fall through */ }
+// Expected sizes, used for the progress bar when the server does not send a usable length.
+const SIZES = { model: 5777746, wasm: 9423986 };
+const ASSET_CACHE = 'fc-assets-0.10.14-lite';
+
+async function loadModelBytes(onProgress) {
+  try { return await fetchCached(MODEL, ASSET_CACHE, onProgress); } catch (e) { /* fall through */ }
   const r = await fetch(MODEL_B64);
   if (!r.ok) throw new Error('Pose model could not be downloaded (' + r.status + ')');
   const bin = atob((await r.text()).trim());
@@ -386,6 +388,8 @@ $('voiceToggle').addEventListener('click', () => {
   $('voiceToggle').setAttribute('aria-pressed', String(state.voice));
 });
 $('startBtn').addEventListener('click', startSession);
+// Warm the model in the background so Start is quick. Skipped when the phone asks to save data.
+if (!navigator.connection?.saveData) setTimeout(() => loadModel().catch((e) => console.warn('Background model load failed', e)), 1500);
 $('stopBtn').addEventListener('click', finishSession);
 $('againBtn').addEventListener('click', startSession);
 $('fbBtn').addEventListener('click', () => openFeedback(state.lastSummary));
@@ -396,19 +400,52 @@ $('homeBtn').addEventListener('click', () => show('start'));
 $('flipBtn').addEventListener('click', async () => { setFacing(state.facing === 'user' ? 'environment' : 'user'); await openCamera(); });
 
 // ----- Model -----
-async function loadModel() {
-  if (state.landmarker) return state.landmarker;
-  const { PoseLandmarker } = await import(VENDOR + 'vision_bundle.mjs');
-  const fileset = { wasmLoaderPath: VENDOR + 'vision_wasm_internal.js', wasmBinaryPath: VENDOR + 'vision_wasm_internal.wasm' };
-  const modelBytes = await loadModelBytes();
+// One shared load: it starts in the background on the start screen, and Start waits for the same promise.
+function setLoading(text) { $('loading').textContent = text; }
+function loadModel() {
+  if (!state.modelPromise) state.modelPromise = createLandmarker().catch((e) => { state.modelPromise = null; throw e; });
+  return state.modelPromise;
+}
+async function createLandmarker() {
+  const t0 = performance.now();
+  const got = { model: 0, wasm: 0 };
+  const guard = stallGuard(25000, 'Download stalled');
+  const progress = (key) => (loaded) => {
+    got[key] = loaded; guard.tick();
+    const pct = Math.min(99, Math.round((100 * (got.model + got.wasm)) / (SIZES.model + SIZES.wasm)));
+    setLoading(`Downloading pose model… ${pct}%`);
+  };
+  let PoseLandmarker, modelBytes, wasmBytes;
+  try {
+    [{ PoseLandmarker }, modelBytes, wasmBytes] = await Promise.race([
+      Promise.all([
+        import(VENDOR + 'vision_bundle.mjs'),
+        loadModelBytes(progress('model')),
+        fetchCached(VENDOR + 'vision_wasm_internal.wasm', ASSET_CACHE, progress('wasm')),
+      ]),
+      guard.promise,
+    ]);
+  } finally { guard.stop(); }
+  setLoading('Starting the pose engine…');
+  const wasmUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+  const fileset = { wasmLoaderPath: VENDOR + 'vision_wasm_internal.js', wasmBinaryPath: wasmUrl };
   const opts = (delegate) => ({
     baseOptions: { modelAssetBuffer: modelBytes, delegate },
     runningMode: 'VIDEO', numPoses: 1,
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
-  try { state.landmarker = await PoseLandmarker.createFromOptions(fileset, opts('GPU')); state.delegate = 'GPU'; }
-  catch (e) { console.warn('GPU delegate failed, using CPU', e); state.landmarker = await PoseLandmarker.createFromOptions(fileset, opts('CPU')); state.delegate = 'CPU'; }
-  return state.landmarker;
+  let landmarker;
+  // Some phones hang on the GPU path instead of failing, so give it a time limit before using the CPU.
+  try { landmarker = await withTimeout(PoseLandmarker.createFromOptions(fileset, opts('GPU')), 12000, 'GPU start'); state.delegate = 'GPU'; }
+  catch (e) {
+    console.warn('GPU delegate failed, using CPU', e);
+    setLoading('Starting the pose engine (compatibility mode)…');
+    landmarker = await withTimeout(PoseLandmarker.createFromOptions(fileset, opts('CPU')), 30000, 'Pose engine start');
+    state.delegate = 'CPU';
+  }
+  state.landmarker = landmarker;
+  state.loadMs = Math.round(performance.now() - t0);
+  return landmarker;
 }
 
 // ----- Camera -----
@@ -456,6 +493,8 @@ async function startSession() {
       ? 'This page is shown inside a viewer that blocks the camera. Open the app from its own web address instead.'
       : e?.name === 'NotAllowedError'
       ? 'Camera permission was denied. Allow camera access for this site in your browser and try again.'
+      : e?.name === 'TimeoutError'
+      ? 'The pose model is taking too long to load (' + e.message + '). Check your connection and tap Start again.'
       : 'Could not start: ' + (e?.message || e);
     return;
   }
@@ -676,7 +715,8 @@ async function sendFeedback() {
   const now = new Date();
   const report = buildReport(ex, state.fbSummary?.exercise === ex ? state.fbSummary : null, a, {
     date: now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
-    device: (navigator.userAgentData?.platform || '') + ' ' + (navigator.userAgent.match(/(Chrome|CriOS|Safari|Firefox|FxiOS)\/[\d.]+/)?.[0] ?? ''),
+    device: (navigator.userAgentData?.platform || '') + ' ' + (navigator.userAgent.match(/(Chrome|CriOS|Safari|Firefox|FxiOS)\/[\d.]+/)?.[0] ?? '')
+      + (state.delegate ? ` · ${state.delegate}, model ready in ${(state.loadMs / 1000).toFixed(1)} s` : ''),
   });
   $('fbPreview').textContent = report;
   $('fbPreview').hidden = false;
