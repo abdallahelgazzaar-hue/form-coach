@@ -10,6 +10,7 @@ Pose estimation runs fully on the device (MediaPipe Pose Landmarker "lite", WebA
 | `engine.js` | Form rules, rep counting, scoring (pure logic, no DOM) |
 | `vendor/` | MediaPipe library, WASM runtime and pose model (bundled, ~15 MB, no CDN at runtime) |
 | `demo.js` | Animated correct-form demos (SVG figure, male or female) for all six exercises |
+| `loader.js` | Model download with progress, on-device cache, GPU start time limit with CPU fallback |
 | `feedback.js` | Tester survey: questions, validation, fixed-format report |
 | `nutrition.js` | Body assessment, health screening, calorie/protein targets, meal ideas (pure logic, no DOM; `assess(profile)` is the entry point later phases call) |
 | `foods.js` | 73 common foods with kcal, protein, carbs, fat per 100 g (USDA FoodData Central, Australian Food Composition Database, rounded), name/alias lookup |
@@ -36,6 +37,9 @@ Reps use a two-state machine (up/down) with hysteresis and angle smoothing, so j
 
 ## Tester feedback
 After each set, testers tap **Send tester feedback** on the summary screen (or **Tester? Send feedback** on the start screen). The app fills in its own counts; the tester adds the real count, deliberate bad reps, setup and ratings. **Send** opens the phone's share sheet (WhatsApp, email) with a fixed-format report including count accuracy and bad-rep detection %. Name, phone position and distance are remembered on the device.
+
+## Model loading
+The pose model and engine (~15 MB) start downloading in the background on the start screen and are kept in the browser cache, so later visits start in about a second. The loading screen shows download %. If the GPU path hangs for 12 s the app switches to CPU mode. Tester reports include which mode ran and the load time.
 
 ## Known limits
 - Side view only, one person in frame. Front-view faults (knee valgus, uneven hips) are not checked yet.
