@@ -1,6 +1,6 @@
 // Tester feedback survey: questions + a fixed-format report so every tester sends the same fields.
 
-export const SURVEY_VERSION = 1;
+export const SURVEY_VERSION = 2; // 2: adds set length and frame rate
 
 const REPS = ['squat', 'pushup', 'curl', 'bench', 'pushdown'];
 
@@ -56,6 +56,9 @@ export function buildReport(exercise, summary, answers, meta) {
     L.push(`Counted reps: ${summary.reps}`);
     L.push(`Valid reps: ${summary.validReps}`);
     L.push(`Avg score: ${summary.avgScore ?? '-'}`);
+  }
+  if (summary?.sessionMs) {
+    L.push(`Set length: ${secs(summary.sessionMs)} s${summary.fps ? ` · ${summary.fps} frames/s analysed` : ''}`);
   }
   if (summary?.faults?.length) {
     L.push(`Faults flagged: ${summary.faults.map(([n, c]) => exercise === 'plank' ? `${n} ${secs(c)} s` : `${n} x${c}`).join('; ')}`);

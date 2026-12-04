@@ -39,22 +39,47 @@ export async function readWithProgress(response, onProgress = () => {}) {
   return out;
 }
 
+/** True when `bytes` starts with the gzip magic number. */
+export const isGzip = (bytes) => bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+
+/** Decompresses gzip bytes in the browser (DecompressionStream). */
+export async function gunzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 /**
  * Fetches `url` as bytes, keeping a copy in the Cache API (`cacheName`) so later visits skip the download.
  * Falls back to a plain fetch where the Cache API is missing or blocked.
+ * `gzUrl`: a pre-compressed copy to download instead when the browser can decompress it (much smaller).
+ * `info` (optional object) receives `cached: true|false`.
  */
-export async function fetchCached(url, cacheName, onProgress) {
+export async function fetchCached(url, cacheName, onProgress, { gzUrl = null, info = {} } = {}) {
   let cache = null;
   try { cache = await globalThis.caches?.open(cacheName); } catch { cache = null; }
   if (cache) {
     try {
       const hit = await cache.match(url);
-      if (hit) return new Uint8Array(await hit.arrayBuffer());
+      if (hit) { info.cached = true; return new Uint8Array(await hit.arrayBuffer()); }
     } catch { /* ignore and download */ }
   }
-  const r = await fetch(url);
-  if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
-  const bytes = await readWithProgress(r, onProgress);
+  info.cached = false;
+  let bytes = null;
+  if (gzUrl && typeof DecompressionStream === 'function') {
+    try {
+      const r = await fetch(gzUrl);
+      if (r.ok) {
+        const got = await readWithProgress(r, onProgress);
+        // Some servers decompress on the way (Content-Encoding), so only unzip when it is still gzip.
+        bytes = isGzip(got) ? await gunzip(got) : got;
+      }
+    } catch { bytes = null; }
+  }
+  if (!bytes) {
+    const r = await fetch(url);
+    if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
+    bytes = await readWithProgress(r, onProgress);
+  }
   if (cache) {
     try { await cache.put(url, new Response(bytes, { headers: { 'content-type': 'application/octet-stream' } })); } catch { /* quota or private mode */ }
   }

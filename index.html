@@ -79,6 +79,13 @@
   #repToast.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   #repToast small { display: block; font-size: 13px; font-weight: 600; opacity: .9; }
   .stop { padding: 14px; border-radius: 14px; background: #ffffff1f; font-weight: 700; }
+  /* Large hold timer, readable from 2 to 3 m away. */
+  #bigTimer { position: absolute; left: 0; right: 0; top: 30%; text-align: center; pointer-events: none;
+    font-size: clamp(72px, 26vw, 150px); font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums;
+    color: #fff; text-shadow: 0 2px 12px #000a; opacity: .92; }
+  #bigTimer small { display: block; font-size: 18px; font-weight: 700; letter-spacing: .08em; margin-top: 6px; color: var(--muted); }
+  #bigTimer[data-s="good"] { color: #fff; } #bigTimer[data-s="paused"] { color: var(--bad); }
+  #bigTimer[data-s="paused"] small { color: var(--bad); }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; background: #000c; font-size: 15px; color: var(--muted); text-align: center; padding: 16px; }
 
   /* Summary */
@@ -232,6 +239,7 @@
   </div>
   <div class="checks" id="checks"></div>
   <div id="repToast"></div>
+  <div id="bigTimer" hidden></div>
   <div class="bottom">
     <div id="cue" data-s="">Getting ready…</div>
     <button class="stop" id="stopBtn">Finish set</button>
@@ -302,11 +310,14 @@ const MODEL = VENDOR + 'pose_landmarker_lite.task';
 const MODEL_B64 = VENDOR + 'pose_landmarker_lite.task.b64.txt';
 
 // Expected sizes, used for the progress bar when the server does not send a usable length.
-const SIZES = { model: 5777746, wasm: 9423986 };
+const CAN_GUNZIP = typeof DecompressionStream === 'function';
+const SIZES = { model: 5777746, wasm: CAN_GUNZIP ? 2859144 : 9423986 };
 const ASSET_CACHE = 'fc-assets-0.10.14-lite';
 
+// What the last load did, for tester reports: where the files came from and how long each step took.
+const loadInfo = { model: {}, wasm: {} };
 async function loadModelBytes(onProgress) {
-  try { return await fetchCached(MODEL, ASSET_CACHE, onProgress); } catch (e) { /* fall through */ }
+  try { return await fetchCached(MODEL, ASSET_CACHE, onProgress, { info: loadInfo.model }); } catch (e) { /* fall through */ }
   const r = await fetch(MODEL_B64);
   if (!r.ok) throw new Error('Pose model could not be downloaded (' + r.status + ')');
   const bin = atob((await r.text()).trim());
@@ -321,7 +332,7 @@ const TIPS = {
   pushdown: '<b>Setup</b><ol><li>Prop the phone at chest height, 2 m away.</li><li>Stand <b>side-on</b> to the camera at the cable station.</li><li>Start with elbows bent at your sides.</li></ol>',
   squat: '<b>Setup</b><ol><li>Prop the phone at hip height, 2 to 3 m away.</li><li>Stand <b>side-on</b> to the camera, feet hip to shoulder width.</li><li>Make sure head to feet are in frame.</li></ol>',
   pushup: '<b>Setup</b><ol><li>Place the phone on the floor, 2 m away, side-on to you.</li><li>Your whole body, hands to feet, must be in frame.</li><li>Start at the top with arms straight.</li></ol>',
-  plank: '<b>Setup</b><ol><li>Place the phone on the floor, 2 m away, side-on to you.</li><li>Shoulders, hips and ankles must be in frame.</li><li>The timer only runs while your body line is acceptable.</li></ol>',
+  plank: '<b>Setup</b><ol><li>Place the phone on the floor, 2 m away, side-on to you.</li><li>Shoulders, hips and ankles must be in frame.</li><li>The timer only runs while your body line is acceptable.</li><li>Every 30 s you hear a beep and the time (voice on).</li></ol>',
 };
 const NAMES = { squat: 'Squat', pushup: 'Push-up', plank: 'Plank', curl: 'Dumbbell curl', bench: 'Bench press', pushdown: 'Cable triceps pushdown' };
 
@@ -388,13 +399,20 @@ $('voiceToggle').addEventListener('click', () => {
   $('voiceToggle').setAttribute('aria-pressed', String(state.voice));
 });
 $('startBtn').addEventListener('click', startSession);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && state.running && state.analyzer) saveLastSet(state.analyzer.summary());
+});
+window.addEventListener('popstate', () => {
+  if (state.running) finishSession();
+  else if (!document.getElementById('start').classList.contains('active')) show('start');
+});
 // Warm the model in the background so Start is quick. Skipped when the phone asks to save data.
 if (!navigator.connection?.saveData) setTimeout(() => loadModel().catch((e) => console.warn('Background model load failed', e)), 1500);
 $('stopBtn').addEventListener('click', finishSession);
 $('againBtn').addEventListener('click', startSession);
 $('fbBtn').addEventListener('click', () => openFeedback(state.lastSummary));
-$('fbStartBtn').addEventListener('click', () => openFeedback(null));
-$('fbBack').addEventListener('click', () => show(state.lastSummary && state.fbFrom === 'summary' ? 'summary' : 'start'));
+$('fbStartBtn').addEventListener('click', () => openFeedback(state.lastSummary ?? loadLastSet(), 'start'));
+$('fbBack').addEventListener('click', () => show(state.fbFrom === 'summary' ? 'summary' : 'start'));
 $('fbSend').addEventListener('click', sendFeedback);
 $('homeBtn').addEventListener('click', () => show('start'));
 $('flipBtn').addEventListener('click', async () => { setFacing(state.facing === 'user' ? 'environment' : 'user'); await openCamera(); });
@@ -421,11 +439,13 @@ async function createLandmarker() {
       Promise.all([
         import(VENDOR + 'vision_bundle.mjs'),
         loadModelBytes(progress('model')),
-        fetchCached(VENDOR + 'vision_wasm_internal.wasm', ASSET_CACHE, progress('wasm')),
+        fetchCached(VENDOR + 'vision_wasm_internal.wasm', ASSET_CACHE, progress('wasm'),
+          { gzUrl: VENDOR + 'vision_wasm_internal.wasm.gz', info: loadInfo.wasm }),
       ]),
       guard.promise,
     ]);
   } finally { guard.stop(); }
+  const tDownloaded = performance.now();
   setLoading('Starting the pose engine…');
   const wasmUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
   const fileset = { wasmLoaderPath: VENDOR + 'vision_wasm_internal.js', wasmBinaryPath: wasmUrl };
@@ -445,6 +465,8 @@ async function createLandmarker() {
   }
   state.landmarker = landmarker;
   state.loadMs = Math.round(performance.now() - t0);
+  loadInfo.downloadMs = Math.round(tDownloaded - t0);
+  loadInfo.engineMs = Math.round(performance.now() - tDownloaded);
   return landmarker;
 }
 
@@ -474,7 +496,14 @@ async function startSession() {
     $('status').textContent = 'This browser cannot open the camera. Use Safari or Chrome over https.'; return;
   }
   $('startBtn').disabled = true;
+  unlockAudio();
+  state.calloutN = 0;
+  $('bigTimer').hidden = state.exercise !== 'plank';
+  $('bigTimer').dataset.s = 'good';
+  $('bigTimer').innerHTML = '0:00<small>GET INTO POSITION</small>';
   show('live');
+  // The phone's Back button should end the set (and keep its results), not leave the app.
+  if (history.state?.screen !== 'live') history.pushState({ screen: 'live' }, '');
   $('loading').style.display = 'grid';
   $('loading').textContent = 'Loading pose model…';
   state.analyzer = new Analyzer(state.exercise);
@@ -512,7 +541,8 @@ function finishSession() {
   if (state.stream) for (const t of state.stream.getTracks()) t.stop();
   state.stream = null;
   speechSynthesis?.cancel?.();
-  state.lastSummary = state.analyzer.summary();
+  state.lastSummary = { ...state.analyzer.summary(), endedAt: Date.now() };
+  saveLastSet(state.lastSummary);
   renderSummary(state.lastSummary);
   show('summary');
 }
@@ -578,7 +608,13 @@ function fmt(ms) { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)
 
 function render(out) {
   if (!out.ready) { setCue(out.cue, 'warn'); maybeSpeak(out.cue); $('checks').innerHTML = ''; return; }
-  if (state.exercise === 'plank') $('count').textContent = fmt(out.hold.holdMs);
+  if (state.exercise === 'plank') {
+    $('count').textContent = fmt(out.hold.holdMs);
+    const big = $('bigTimer'), paused = out.phase === 'paused';
+    big.dataset.s = paused ? 'paused' : 'good';
+    big.innerHTML = `${fmt(out.hold.holdMs)}<small>${paused ? 'PAUSED: FIX YOUR HIPS' : 'HOLDING'}</small>`;
+    holdCallout(out.hold.holdMs);
+  }
   else $('count').textContent = `${out.validReps}${out.reps !== out.validReps ? `/${out.reps}` : ''}`;
   $('score').textContent = out.frameScore;
   const bar = $('scoreBar').firstElementChild;
@@ -595,6 +631,39 @@ function render(out) {
   const worst = out.checks.find((c) => c.status === 'bad') ?? out.checks.find((c) => c.status === 'warn');
   if (out.cue) { setCue(out.cue, worst?.status ?? 'warn'); maybeSpeak(out.cue); }
   else setCue(out.goodCue ?? (state.exercise === 'plank' ? 'Good line. Keep breathing.' : out.phase === 'down' ? 'Good. Drive back up.' : 'Good form. Keep going.'), 'good');
+}
+
+// Every 30 s of good-form hold: a short beep and the time spoken, so the timer can be followed from a distance.
+const CALLOUT_EVERY_S = 30;
+function spokenTime(sec) {
+  const m = Math.floor(sec / 60), r = sec % 60;
+  if (!m) return `${r} seconds`;
+  const mins = m === 1 ? '1 minute' : `${m} minutes`;
+  return r ? `${mins} ${r}` : mins;
+}
+function holdCallout(holdMs) {
+  const n = Math.floor(holdMs / (CALLOUT_EVERY_S * 1000));
+  if (n <= state.calloutN) return;
+  state.calloutN = n;
+  beep();
+  speak(spokenTime(n * CALLOUT_EVERY_S), true);
+}
+let audioCtx = null;
+function unlockAudio() {   // must run inside a tap, or the phone blocks sound
+  try { audioCtx ??= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); } catch { audioCtx = null; }
+}
+function beep() {
+  if (!state.voice || !audioCtx) return;
+  try {
+    const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t); o.stop(t + 0.3);
+    state.beeps = (state.beeps ?? 0) + 1;
+  } catch { /* audio unavailable */ }
 }
 
 function setCue(text, s) { const el = $('cue'); if (el.textContent !== text) el.textContent = text; el.dataset.s = s; }
@@ -640,16 +709,31 @@ function renderSummary(s) {
 const remembered = () => { try { return JSON.parse(localStorage.getItem('fc.tester') || '{}'); } catch { return {}; } };
 const remember = (o) => { try { localStorage.setItem('fc.tester', JSON.stringify(o)); } catch { /* private mode */ } };
 
-function openFeedback(summary) {
-  state.fbFrom = summary ? 'summary' : 'start';
+// The last set is kept on the phone for a few hours, so feedback opened later (or after a reload) still has the app's numbers.
+const LAST_SET_KEY = 'fc.lastSet', LAST_SET_MAX_AGE = 6 * 3600e3;
+function saveLastSet(summary) {
+  try { localStorage.setItem(LAST_SET_KEY, JSON.stringify({ ...summary, endedAt: Date.now() })); } catch { /* private mode */ }
+}
+function loadLastSet() {
+  try {
+    const s = JSON.parse(localStorage.getItem(LAST_SET_KEY) || 'null');
+    return s && Date.now() - s.endedAt < LAST_SET_MAX_AGE ? s : null;
+  } catch { return null; }
+}
+
+function openFeedback(summary, from = summary ? 'summary' : 'start') {
+  state.fbFrom = from;
   state.fbSummary = summary;
   state.fbExercise = summary?.exercise ?? state.exercise;
   state.fbAnswers = { ...remembered() };
   $('fbErr').textContent = '';
   $('fbPreview').hidden = true;
-  $('fbSub').textContent = summary
-    ? 'About 1 minute. The app\'s own numbers are filled in for you.'
-    : 'No set recorded in this session. Pick the exercise you tested and fill in what you saw.';
+  const mins = summary?.endedAt ? Math.max(1, Math.round((Date.now() - summary.endedAt) / 60000)) : 0;
+  $('fbSub').textContent = !summary
+    ? 'No set recorded on this phone in the last few hours. Pick the exercise you tested and fill in what you saw.'
+    : from === 'start'
+    ? `The app's numbers from your last set (${NAMES[summary.exercise]}, about ${mins} min ago) are filled in. If you are reporting a different exercise, pick it below.`
+    : 'About 1 minute. The app\'s own numbers are filled in for you.';
   renderFeedbackForm();
   show('feedback');
   window.scrollTo(0, 0);
@@ -660,7 +744,7 @@ function renderFeedbackForm() {
   form.innerHTML = '';
   form.style.display = 'flex'; form.style.flexDirection = 'column'; form.style.gap = '10px';
   const a = state.fbAnswers;
-  if (!state.fbSummary) {
+  if (state.fbFrom === 'start') {
     form.append(choiceQ({ id: '_ex', label: 'Exercise tested', options: Object.values(NAMES) },
       NAMES[state.fbExercise], (v) => {
         state.fbExercise = Object.keys(NAMES).find((k) => NAMES[k] === v);
@@ -716,7 +800,7 @@ async function sendFeedback() {
   const report = buildReport(ex, state.fbSummary?.exercise === ex ? state.fbSummary : null, a, {
     date: now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
     device: (navigator.userAgentData?.platform || '') + ' ' + (navigator.userAgent.match(/(Chrome|CriOS|Safari|Firefox|FxiOS)\/[\d.]+/)?.[0] ?? '')
-      + (state.delegate ? ` · ${state.delegate}, model ready in ${(state.loadMs / 1000).toFixed(1)} s` : ''),
+      + (state.delegate ? ` · ${state.delegate} · ${loadInfo.model.cached && loadInfo.wasm.cached ? 'files from phone cache' : `download ${(loadInfo.downloadMs / 1000).toFixed(1)} s`}, engine start ${(loadInfo.engineMs / 1000).toFixed(1)} s` : ''),
   });
   $('fbPreview').textContent = report;
   $('fbPreview').hidden = false;
@@ -1000,7 +1084,7 @@ async function shareNutrition() {
 if (location.hash === '#nutrition') openNutrition();
 
 // Test hook (used by automated checks only).
-window.__formCoach = { state, render, renderSummary, openFeedback, nu, openNutrition, demo };
+window.__formCoach = { state, loadInfo, render, renderSummary, openFeedback, nu, openNutrition, demo };
 </script>
 </body>
 </html>

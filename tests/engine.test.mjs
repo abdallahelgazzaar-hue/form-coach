@@ -101,3 +101,24 @@ test('not ready when body not visible or standing upright for floor exercises', 
   assert.equal(a.update(null, W, H, 0).ready, false);
   assert.equal(a.update(squat(175, 0), W, H, 33).ready, false);
 });
+
+test('plank: slow frame rate (3 fps) still counts the full hold', () => {
+  const a = new Analyzer('plank');
+  for (let t = 0; t <= 60000; t += 333) a.update(plankPose(172, 0), W, H, t);
+  assert.ok(a.totalMs > 59000, `counted ${a.totalMs} ms of 60000`);
+  const s = a.summary();
+  assert.ok(Math.abs(s.fps - 3) < 0.1, `fps ${s.fps}`); assert.ok(s.sessionMs >= 59900);
+});
+
+test('plank: short tracking dropout is bridged, long absence is not', () => {
+  const a = new Analyzer('plank');
+  let t = 0;
+  for (; t <= 10000; t += 100) a.update(plankPose(172, 0), W, H, t);
+  for (t += 100; t <= 11000; t += 100) a.update(null, W, H, t);            // 1 s lost tracking
+  for (; t <= 20000; t += 100) a.update(plankPose(172, 0), W, H, t);
+  assert.ok(a.totalMs > 19800, `bridged: ${a.totalMs}`);
+  const before = a.totalMs;
+  for (t += 100; t <= 30000; t += 100) a.update(squat(175, 0), W, H, t);     // stood up for 10 s
+  for (; t <= 35000; t += 100) a.update(plankPose(172, 0), W, H, t);
+  assert.ok(a.totalMs - before < 5200, `standing time excluded: +${a.totalMs - before}`);
+});

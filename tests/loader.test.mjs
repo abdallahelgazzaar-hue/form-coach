@@ -47,3 +47,25 @@ test('fetchCached serves the second request from the cache', async () => {
     assert.equal(calls, 1);
   } finally { globalThis.fetch = realFetch; delete globalThis.caches; }
 });
+
+test('fetchCached prefers the gzip copy and unzips it', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const plain = new Uint8Array(4000).fill(7);
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u) => { urls.push(u); return new Response(u.endsWith('.gz') ? gzipSync(plain) : plain); };
+  try {
+    const info = {};
+    const out = await fetchCached('http://x/e.wasm', 'c', undefined, { gzUrl: 'http://x/e.wasm.gz', info });
+    assert.equal(out.length, 4000); assert.equal(out[10], 7);
+    assert.deepEqual(urls, ['http://x/e.wasm.gz']); assert.equal(info.cached, false);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test('fetchCached falls back to the plain file when the gzip copy is missing', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u) => (u.endsWith('.gz') ? new Response('nope', { status: 404 }) : new Response(new Uint8Array([1, 2])));
+  try {
+    assert.deepEqual([...await fetchCached('http://x/e.wasm', 'c', undefined, { gzUrl: 'http://x/e.wasm.gz' })], [1, 2]);
+  } finally { globalThis.fetch = realFetch; }
+});
