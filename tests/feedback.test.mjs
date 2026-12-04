@@ -21,7 +21,7 @@ test('validation catches missing and impossible answers', () => {
 
 test('report has fixed fields and computed accuracy', () => {
   const r = buildReport('pushup', pushSummary, full, meta);
-  assert.match(r, /^FORM COACH FEEDBACK v1/);
+  assert.match(r, /^FORM COACH FEEDBACK v2/);
   assert.match(r, /Counted reps: 9/);
   assert.match(r, /Count accuracy: 90%/);
   assert.match(r, /Bad-rep detection: 67%/);
@@ -34,4 +34,11 @@ test('plank report and no-set report', () => {
   assert.match(r, /Timer accuracy: 100%/);
   assert.match(buildReport('squat', null, full, meta), /No set recorded/);
   assert.equal(accuracy(9, 0), null);
+});
+
+test('report includes set length and frame rate when the app recorded them', async () => {
+  const { buildReport } = await import('../feedback.js');
+  const txt = buildReport('plank', { holdMs: 75000, totalMs: 84000, faults: [], repLog: [], sessionMs: 101000, fps: 4.2 },
+    { tester: 'A', realHold: 100 }, { date: 'd', device: 'x' });
+  assert.match(txt, /Set length: 101 s · 4.2 frames\/s analysed/);
 });

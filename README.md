@@ -28,7 +28,7 @@ Live (GitHub Pages): https://abdallahelgazzaar-hue.github.io/form-coach/ . Camer
 |---|---|---|
 | Squat | Knee angle hip-knee-ankle; torso angle from vertical | Valid rep: knee ≤ 115° at bottom (≤ 100° = full score); lean ≤ 55° |
 | Push-up | Elbow angle; shoulder-hip-ankle line | Valid rep: elbow ≤ 110° (≤ 95° = full score); body line ≥ 155°; sag vs pike detected |
-| Plank | Shoulder-hip-ankle line | ≥ 165° good, 155–165° warn, < 155° pauses the hold timer |
+| Plank | Shoulder-hip-ankle line | ≥ 165° good, 155–165° warn, < 155° pauses the hold timer. Tracking gaps up to 1.5 s still count. Large on-screen timer; beep + spoken time every 30 s |
 | Dumbbell curl | Elbow angle; upper arm from vertical; torso angle change vs rest | Valid rep: elbow ≤ 70° at top (≤ 55° = full score); upper arm ≤ 30°; torso swing ≤ 16° |
 | Bench press | Elbow angle; forearm from vertical at the bottom; hip height vs shoulder-knee line | Valid rep: elbow ≤ 105° at the bottom (≤ 90° = full score) and lockout ≥ 155°; hips stay on the bench; wrists over elbows scored |
 | Cable triceps pushdown | Elbow angle; upper arm from vertical; torso angle change vs rest | Valid rep: lockout ≥ 148° (≥ 160° = full score); upper arm ≤ 30°; torso swing ≤ 16°; a hanging arm at setup is not counted |
@@ -39,13 +39,13 @@ Reps use a two-state machine (up/down) with hysteresis and angle smoothing, so j
 After each set, testers tap **Send tester feedback** on the summary screen (or **Tester? Send feedback** on the start screen). The app fills in its own counts; the tester adds the real count, deliberate bad reps, setup and ratings. **Send** opens the phone's share sheet (WhatsApp, email) with a fixed-format report including count accuracy and bad-rep detection %. Name, phone position and distance are remembered on the device.
 
 ## Model loading
-The pose model and engine (~15 MB) start downloading in the background on the start screen and are kept in the browser cache, so later visits start in about a second. The loading screen shows download %. If the GPU path hangs for 12 s the app switches to CPU mode. Tester reports include which mode ran and the load time.
+The pose model and engine (~8.6 MB to download; the engine is fetched as a gzip copy and unpacked on the phone) start downloading in the background on the start screen and are kept in the browser cache, so later visits start in about a second. The loading screen shows download %. If the GPU path hangs for 12 s the app switches to CPU mode. Tester reports include which mode ran, download time and engine start time.
 
 ## Known limits
 - Side view only, one person in frame. Front-view faults (knee valgus, uneven hips) are not checked yet.
 - Spine rounding, heel lift and neck position cannot be measured reliably from 33 landmarks; not checked.
 - Thresholds are from general coaching guidance, not validated against a coach's ratings.
-- Tested in headless Chromium with a synthetic camera (pipeline + UI) and with synthetic skeletons (logic). **Not yet tested on a real person or a real phone.**
+- Tested in headless Chromium with a synthetic camera (pipeline + UI) and with synthetic skeletons (logic). Push-up and plank tested by the owner on an Android phone; squat and the weights exercises not yet tested on a real person.
 
 
 ## Body & diet module: formulas and sources

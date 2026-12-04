@@ -58,6 +58,7 @@ export const RULES = {
     lineGood: 165,
     lineBad: 155,
     maxBodyTilt: 35,
+    dropoutBridgeMs: 1500,  // tracking gaps up to this long still count as time in position
   },
   // ---- Weights (side view). Thresholds are assumptions; tune with tester data. ----
   curl: {                  // standing dumbbell biceps curl
@@ -147,19 +148,25 @@ export class Analyzer {
     this.holdMs = 0;          // plank: time with good form
     this.totalMs = 0;         // plank: time in position
     this.lastT = null;
+    this.firstT = null;
+    this.frames = 0;          // frames analysed, for the frame-rate figure in reports
+    this.lastPlankT = null;   // plank: last frame that was in position
     this.faultCounts = {};
     this.restLean = null;
     this.sm.reset();
   }
 
   update(landmarks, w, h, tMs) {
-    const dt = this.lastT == null ? 0 : Math.min(250, Math.max(0, tMs - this.lastT));
+    // Slow phones analyse only a few frames a second, so allow gaps up to 1 s between frames.
+    const dt = this.lastT == null ? 0 : Math.min(1000, Math.max(0, tMs - this.lastT));
     this.lastT = tMs;
+    if (this.firstT == null) this.firstT = tMs;
+    this.frames++;
     if (!landmarks) return { ready: false, cue: 'Step into the frame so your whole body is visible.' };
     const { side, p } = pick(landmarks, w, h);
     const fn = { squat: this.squat, pushup: this.pushup, plank: this.plank,
       curl: this.curl, bench: this.bench, pushdown: this.pushdown }[this.exercise];
-    const out = fn.call(this, p, dt);
+    const out = fn.call(this, p, dt, tMs);
     out.side = side;
     out.points = p;
     return out;
@@ -271,7 +278,7 @@ export class Analyzer {
   }
 
   // ---------- Plank (side view, forearm or straight-arm) ----------
-  plank(p, dt) {
+  plank(p, _dt, tMs) {
     const r = this.r;
     if (!visible(p, ['shoulder', 'hip', 'ankle'])) {
       return { ready: false, cue: 'Place the phone side-on at floor level so shoulders, hips and ankles are visible.' };
@@ -281,6 +288,11 @@ export class Analyzer {
       this.lastHoldState = null;
       return { ready: false, cue: 'Get into plank position: elbows under shoulders, body straight.' };
     }
+    // Time since the last in-position frame. A short tracking dropout (up to 1.5 s) still counts as holding;
+    // a longer gap means the person left the position, so that time is not added.
+    const gap = this.lastPlankT == null ? 0 : Math.max(0, tMs - this.lastPlankT);
+    const dt = gap <= r.dropoutBridgeMs ? gap : 0;
+    this.lastPlankT = tMs;
     const line = this.sm.push('line', angle(p.shoulder, p.hip, p.ankle));
     const fault = lineFaultName(sideOfLine(p.shoulder, p.ankle, p.hip), p.shoulder, p.ankle);
     const status = line < r.lineBad ? 'bad' : line < r.lineGood ? 'warn' : 'good';
@@ -494,7 +506,10 @@ export class Analyzer {
     const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
     const faults = Object.entries(this.faultCounts).sort((a, b) => b[1] - a[1]);
     return { exercise: this.exercise, reps: this.reps, validReps: this.validReps, avgScore: avg,
-      holdMs: this.holdMs, totalMs: this.totalMs, faults, repLog: this.repLog };
+      holdMs: this.holdMs, totalMs: this.totalMs, faults, repLog: this.repLog,
+      sessionMs: this.firstT == null ? 0 : this.lastT - this.firstT,
+      fps: this.firstT == null || this.lastT === this.firstT ? null
+        : Math.round((10 * (this.frames - 1) * 1000) / (this.lastT - this.firstT)) / 10 };
   }
 }
 
